@@ -22,10 +22,10 @@ public class ProjectDependentsGradlePlugin : Plugin<Project> {
             task.thisProjectPath.set(target.projectPath)
             task.rootProjectName.set(target.rootProject.name)
 
-            val rootProjectName = target.rootProject.name
-            target.rootProject.allprojects.forEach { proj ->
-                task.allProjects.add(proj.provider { proj.toProjectInfo(rootProjectName) })
-            }
+            // Every project has a `dependents` task, and every task needs the dependencies of every project.
+            // Reading them once and sharing the result keeps the cost linear in the number of projects.
+            val projectInfos = target.rootProject.sharedProjectInfos()
+            task.allProjects.set(target.provider { projectInfos.value })
 
             task.yamlOutputFile.set(
                 target.layout.buildDirectory
@@ -45,20 +45,40 @@ public class ProjectDependentsGradlePlugin : Plugin<Project> {
         }
     }
 
+    /**
+     * The dependencies of all projects, read on first use and only once per build. The projects are all
+     * configured by then, because the value is not needed before the task graph is built.
+     */
+    private fun Project.sharedProjectInfos(): Lazy<List<ProjectInfo>> {
+        val extra = extensions.extraProperties
+        if (!extra.has(SHARED_PROJECT_INFOS_KEY)) {
+            val rootProjectName = name
+            extra.set(SHARED_PROJECT_INFOS_KEY, lazy { allprojects.map { it.toProjectInfo(rootProjectName) } })
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        return extra.get(SHARED_PROJECT_INFOS_KEY) as Lazy<List<ProjectInfo>>
+    }
+
     private fun Project.toProjectInfo(rootProjectName: String): ProjectInfo =
         ProjectInfo(
             path = projectPath,
-            configurations = configurations.map { it.toConfigurationInfo(rootProjectName) },
+            // A configuration without project dependencies can never connect two projects.
+            configurations = configurations.mapNotNull { it.toConfigurationInfo(rootProjectName) },
         )
 
-    private fun Configuration.toConfigurationInfo(rootProjectName: String): ConfigurationInfo =
-        ConfigurationInfo(
-            name = name,
-            projectDependencies =
-                dependencies
-                    .filter { it.group?.startsWith(rootProjectName) == true }
-                    .map { "${it.group?.replace(".", ":")}:${it.name}" },
-        )
+    private fun Configuration.toConfigurationInfo(rootProjectName: String): ConfigurationInfo? {
+        val projectDependencies =
+            dependencies
+                .filter { it.group?.startsWith(rootProjectName) == true }
+                .map { "${it.group?.replace(".", ":")}:${it.name}" }
+
+        return if (projectDependencies.isEmpty()) null else ConfigurationInfo(name, projectDependencies)
+    }
+
+    private companion object {
+        const val SHARED_PROJECT_INFOS_KEY = "io.github.bjoernmayer.gradleProjectDependents.projectInfos"
+    }
 
     private val Project.projectPath: String
         get() = if (this == rootProject) name else "${group.toString().replace(".", ":")}:$name"
