@@ -263,4 +263,103 @@ class ProjectDependentsFunctionalTest {
         assertThat(result.output).contains("test-project:service")
         assertThat(result.output).contains("test-project:app")
     }
+
+    @Test
+    fun `should list every dependent once in the flat json output`() {
+        setupSettings(subprojects = listOf("core", "left", "right", "app"))
+        setupRootBuildFile(
+            extensionConfig =
+                "outputFormats.set(setOf(io.github.bjoernmayer.gradleProjectDependents.OutputFormat.FLAT_JSON))",
+        )
+        setupSubproject("core")
+        setupSubproject("left", dependencies = mapOf("implementation" to "core"))
+        setupSubproject("right", dependencies = mapOf("api" to "core"))
+        setupSubproject("app", dependencies = mapOf("implementation" to "left", "runtimeOnly" to "right"))
+
+        val result = runDependentsTask("core")
+
+        assertThat(result.task(":core:dependents")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+        val json = File(projectDir, "core/build/projectDependents/graph-flat.json").readText()
+        assertThat(json.windowed("test-project:app".length).count { it == "test-project:app" }).isEqualTo(1)
+        assertThat(json).contains("\"name\": \"test-project:left\"")
+        assertThat(json).contains("\"name\": \"test-project:right\"")
+        assertThat(json).containsPattern("\"name\": \"test-project:app\",\\s+\"depth\": 2")
+    }
+
+    @Test
+    fun `should write the direct dependents of every project in one file`() {
+        setupSettings(subprojects = listOf("core", "service", "app", "test-utils"))
+        setupRootBuildFile()
+        // The task takes the exclusions of the root project.
+        buildFile.appendText(
+            """
+
+            projectDependents {
+                excludedConfigurations.add("testImplementation")
+            }
+            """.trimIndent(),
+        )
+        setupSubproject("core")
+        setupSubproject("service", dependencies = mapOf("implementation" to "core"))
+        setupSubproject("app", dependencies = mapOf("implementation" to "service", "testImplementation" to "test-utils"))
+        setupSubproject("test-utils")
+
+        val result =
+            GradleRunner
+                .create()
+                .withProjectDir(projectDir)
+                .withPluginClasspath()
+                .withArguments("allDependents", "--stacktrace")
+                .build()
+
+        assertThat(result.task(":allDependents")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+        val json = File(projectDir, "build/projectDependents/graph-all.json").readText()
+        assertThat(json).containsPattern("\"test-project:core\": \\{\\s+\"implementation\": \\[\\s+\"test-project:service\"\\s+]")
+        assertThat(json).containsPattern("\"test-project:service\": \\{\\s+\"implementation\": \\[\\s+\"test-project:app\"\\s+]")
+        // Excluded configurations are left out, and projects without dependents are still listed.
+        assertThat(json).doesNotContain("testImplementation")
+        assertThat(json).containsPattern("\"test-project:app\": \\{\\s*}")
+    }
+
+    @Test
+    fun `should find project dependencies whatever group the projects have`() {
+        setupSettings(subprojects = listOf("core", "app"))
+        buildFile.writeText(
+            """
+            plugins {
+                id("io.github.bjoernmayer.gradle-project-dependents")
+            }
+
+            subprojects {
+                group = "something.entirely.different"
+                apply(plugin = "io.github.bjoernmayer.gradle-project-dependents")
+                apply(plugin = "java-library")
+            }
+            """.trimIndent(),
+        )
+        setupSubproject("core")
+        setupSubproject("app", dependencies = mapOf("implementation" to "core"))
+
+        val result = runDependentsTask("core")
+
+        assertThat(result.task(":core:dependents")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+        assertThat(result.output).contains("test-project:core")
+        assertThat(result.output).contains("test-project:app")
+    }
+
+    @Test
+    fun `should work with the configuration cache`() {
+        setupSettings(subprojects = listOf("core", "app"))
+        setupRootBuildFile()
+        setupSubproject("core")
+        setupSubproject("app", dependencies = mapOf("implementation" to "core"))
+
+        val first = runDependentsTask("core", "--configuration-cache", "--stacktrace")
+        val second = runDependentsTask("core", "--configuration-cache", "--stacktrace")
+
+        assertThat(first.output).contains("Configuration cache entry stored")
+        assertThat(second.output).contains("Reusing configuration cache")
+        assertThat(second.task(":core:dependents")?.outcome).isEqualTo(TaskOutcome.SUCCESS)
+        assertThat(second.output).contains("test-project:app")
+    }
 }

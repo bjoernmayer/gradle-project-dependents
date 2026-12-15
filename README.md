@@ -4,6 +4,11 @@
 
 Gradle Plugin to list project dependents of a project in multi-projects.
 
+## Requirements
+
+Gradle 8.11 or newer. Project dependencies are recognised by their type (`ProjectDependency`), whatever `group` the
+projects have.
+
 ## Usage
 
 Using the https://docs.gradle.org/current/userguide/plugins.html#sec:plugins_block:
@@ -73,6 +78,34 @@ Expected output:
 |    \--- project root-project-name:projectC (implementation)
 ```
 
+### `allDependents`
+
+Writes the **direct** dependents of **every** project to a single file, `build/projectDependents/graph-all.json` of the
+root project. In a large build this replaces running `dependents` on every project, and it is the cheapest way to read
+the whole graph:
+
+```bash
+./gradlew allDependents
+```
+
+```json
+{
+  "projects": {
+    "root-project-name:projectA": {},
+    "root-project-name:projectB": {
+      "implementation": ["root-project-name:projectA"]
+    },
+    "root-project-name:projectC": {
+      "implementation": ["root-project-name:projectA", "root-project-name:projectB"]
+    }
+  }
+}
+```
+
+Every project is listed, also those without dependents. The configurations are not resolved further, so a consumer
+can follow the edges transitively itself. The task is registered on the root project by every project that applies the
+plugin. It leaves out the `excludedConfigurations` of the root project, when the root project applies the plugin.
+
 ## Configuration
 
 ### `excludedConfigurations`
@@ -107,12 +140,13 @@ projectDependents {
 
 Configure which output formats to generate. Available formats:
 
-| Format    | Description                      | Output                               |
-| --------- | -------------------------------- | ------------------------------------ |
-| `STDOUT`  | Tree format printed to console   | Console output                       |
-| `YAML`    | YAML representation of the graph | `build/projectDependents/graph.yaml` |
-| `JSON`    | JSON representation of the graph | `build/projectDependents/graph.json` |
-| `MERMAID` | Mermaid flowchart in Markdown    | `build/projectDependents/graph.md`   |
+| Format      | Description                      | Output                                    |
+| ----------- | -------------------------------- | ----------------------------------------- |
+| `STDOUT`    | Tree format printed to console   | Console output                            |
+| `YAML`      | YAML representation of the graph | `build/projectDependents/graph.yaml`      |
+| `JSON`      | JSON representation of the graph | `build/projectDependents/graph.json`      |
+| `FLAT_JSON` | Every transitive dependent once  | `build/projectDependents/graph-flat.json` |
+| `MERMAID`   | Mermaid flowchart in Markdown    | `build/projectDependents/graph.md`        |
 
 Default is `STDOUT` only.
 
@@ -160,6 +194,24 @@ projectDependents {
   }
 }
 ```
+
+#### Flat JSON Output Example
+
+The tree formats print a project once for every path that leads to it. In a build with many shared dependencies that
+grows very large (hundreds of megabytes for a core library of a 300 module build). `FLAT_JSON` lists every project
+that depends on this one, directly or transitively, exactly once, with the length of its shortest chain:
+
+```json
+{
+  "name": "root-project-name:projectC",
+  "dependents": [
+    { "name": "root-project-name:projectA", "depth": 1 },
+    { "name": "root-project-name:projectB", "depth": 1 }
+  ]
+}
+```
+
+`excludedConfigurations` and `depth` apply as for the other formats.
 
 #### Mermaid Output Example
 
