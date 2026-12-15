@@ -1,15 +1,23 @@
 package io.github.bjoernmayer.gradleProjectDependents
 
-import io.github.bjoernmayer.gradleProjectDependents.tasks.dependents.ConfigurationInfo
+import io.github.bjoernmayer.gradleProjectDependents.graph.ConfigurationInfo
+import io.github.bjoernmayer.gradleProjectDependents.graph.ProjectGraphService
+import io.github.bjoernmayer.gradleProjectDependents.graph.ProjectInfo
+import io.github.bjoernmayer.gradleProjectDependents.graph.displayName
+import io.github.bjoernmayer.gradleProjectDependents.tasks.alldependents.AllDependentsTask
 import io.github.bjoernmayer.gradleProjectDependents.tasks.dependents.DependentsTask
-import io.github.bjoernmayer.gradleProjectDependents.tasks.dependents.ProjectInfo
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.artifacts.Configuration
+import org.gradle.api.artifacts.ProjectDependency
+import org.gradle.api.provider.Provider
+import org.gradle.api.services.BuildServiceRegistry
 
 public class ProjectDependentsGradlePlugin : Plugin<Project> {
     override fun apply(target: Project) {
         val extension = target.project.extensions.create("projectDependents", ProjectDependentsExtension::class.java)
+        val rootProject = target.rootProject
+        val graphService = target.gradle.sharedServices.registerGraphService(rootProject)
 
         target.tasks.register("dependents", DependentsTask::class.java) { task ->
             task.group = "help"
@@ -19,50 +27,53 @@ public class ProjectDependentsGradlePlugin : Plugin<Project> {
             task.outputFormats.set(extension.outputFormats)
             task.depth.set(extension.depth)
 
-            task.thisProjectPath.set(target.projectPath)
-            task.rootProjectName.set(target.rootProject.name)
+            task.thisProjectName.set(displayName(rootProject.name, target.path))
+            task.graphService.set(graphService)
+            task.usesService(graphService)
 
-            // Every project has a `dependents` task, and every task needs the dependencies of every project.
-            // Reading them once and sharing the result keeps the cost linear in the number of projects.
-            val projectInfos = target.rootProject.sharedProjectInfos()
-            task.allProjects.set(target.provider { projectInfos.value })
+            val outputDirectory = target.layout.buildDirectory.dir("projectDependents")
+            task.yamlOutputFile.set(outputDirectory.map { it.file("graph.yaml").asFile })
+            task.jsonOutputFile.set(outputDirectory.map { it.file("graph.json").asFile })
+            task.flatJsonOutputFile.set(outputDirectory.map { it.file("graph-flat.json").asFile })
+            task.mermaidOutputFile.set(outputDirectory.map { it.file("graph.md").asFile })
+        }
 
-            task.yamlOutputFile.set(
-                target.layout.buildDirectory
-                    .file("projectDependents/graph.yaml")
-                    .map { it.asFile },
-            )
-            task.jsonOutputFile.set(
-                target.layout.buildDirectory
-                    .file("projectDependents/graph.json")
-                    .map { it.asFile },
-            )
-            task.mermaidOutputFile.set(
-                target.layout.buildDirectory
-                    .file("projectDependents/graph.md")
-                    .map { it.asFile },
-            )
+        if (!rootProject.tasks.names.contains(ALL_DEPENDENTS_TASK_NAME)) {
+            rootProject.tasks.register(ALL_DEPENDENTS_TASK_NAME, AllDependentsTask::class.java) { task ->
+                task.group = "help"
+                task.description = "Writes the direct dependents of every project to a single JSON file"
+
+                // The configurations the root project excludes, when it applies this plugin.
+                task.excludedConfs.set(
+                    rootProject.provider {
+                        rootProject.extensions
+                            .findByType(ProjectDependentsExtension::class.java)
+                            ?.excludedConfigurations
+                            ?.get()
+                            .orEmpty()
+                    },
+                )
+                task.graphService.set(graphService)
+                task.usesService(graphService)
+                task.outputFile.set(rootProject.layout.buildDirectory.file("projectDependents/graph-all.json"))
+            }
         }
     }
 
     /**
-     * The dependencies of all projects, read on first use and only once per build. The projects are all
-     * configured by then, because the value is not needed before the task graph is built.
+     * The service is registered by every project that applies the plugin; the first registration wins.
      */
-    private fun Project.sharedProjectInfos(): Lazy<List<ProjectInfo>> {
-        val extra = extensions.extraProperties
-        if (!extra.has(SHARED_PROJECT_INFOS_KEY)) {
-            val rootProjectName = name
-            extra.set(SHARED_PROJECT_INFOS_KEY, lazy { allprojects.map { it.toProjectInfo(rootProjectName) } })
+    private fun BuildServiceRegistry.registerGraphService(rootProject: Project): Provider<ProjectGraphService> =
+        registerIfAbsent(GRAPH_SERVICE_NAME, ProjectGraphService::class.java) { spec ->
+            // Read when the service is first needed, once every project is configured.
+            spec.parameters.projects.set(
+                rootProject.provider { rootProject.allprojects.map { it.toProjectInfo(rootProject.name) } },
+            )
         }
-
-        @Suppress("UNCHECKED_CAST")
-        return extra.get(SHARED_PROJECT_INFOS_KEY) as Lazy<List<ProjectInfo>>
-    }
 
     private fun Project.toProjectInfo(rootProjectName: String): ProjectInfo =
         ProjectInfo(
-            path = projectPath,
+            name = displayName(rootProjectName, path),
             // A configuration without project dependencies can never connect two projects.
             configurations = configurations.mapNotNull { it.toConfigurationInfo(rootProjectName) },
         )
@@ -70,16 +81,14 @@ public class ProjectDependentsGradlePlugin : Plugin<Project> {
     private fun Configuration.toConfigurationInfo(rootProjectName: String): ConfigurationInfo? {
         val projectDependencies =
             dependencies
-                .filter { it.group?.startsWith(rootProjectName) == true }
-                .map { "${it.group?.replace(".", ":")}:${it.name}" }
+                .withType(ProjectDependency::class.java)
+                .map { displayName(rootProjectName, it.path) }
 
         return if (projectDependencies.isEmpty()) null else ConfigurationInfo(name, projectDependencies)
     }
 
     private companion object {
-        const val SHARED_PROJECT_INFOS_KEY = "io.github.bjoernmayer.gradleProjectDependents.projectInfos"
+        const val GRAPH_SERVICE_NAME = "projectDependentsGraph"
+        const val ALL_DEPENDENTS_TASK_NAME = "allDependents"
     }
-
-    private val Project.projectPath: String
-        get() = if (this == rootProject) name else "${group.toString().replace(".", ":")}:$name"
 }

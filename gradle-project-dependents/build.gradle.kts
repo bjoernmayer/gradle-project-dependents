@@ -43,7 +43,7 @@ dependencies {
 
 group = "io.github.bjoernmayer"
 
-version = "1.2.1"
+version = "1.3.0"
 
 gradlePlugin {
     website = "https://github.com/bjoernmayer/gradle-project-dependents"
